@@ -197,6 +197,11 @@ pub(crate) mod definition_resolution;
 mod property_tests;
 mod subscript;
 
+/// Populate the scope inference query before collecting diagnostics for the file.
+pub fn prefetch_scope(db: &dyn Db, scope: ScopeId<'_>) {
+    infer_complete_scope_types(db, scope);
+}
+
 pub fn check_types(db: &dyn Db, file: ProgramFile<'_>) -> Vec<Diagnostic> {
     let source_file = file.file(db);
     let _span = tracing::trace_span!("check_types", ?source_file).entered();
@@ -208,13 +213,8 @@ pub fn check_types(db: &dyn Db, file: ProgramFile<'_>) -> Vec<Diagnostic> {
     let mut diagnostics = TypeCheckDiagnostics::default();
     let mut legacy_aliases = Vec::new();
 
-    for scope_id in index.scope_ids() {
-        // Scopes that may require type context are inferred during the inference of
-        // their outer scope.
-        if scope_id.accepts_type_context(db) {
-            continue;
-        }
-
+    for scope in index.independent_scopes() {
+        let scope_id = index.scope_id(scope);
         let result = infer_scope_types(db, scope_id, TypeContext::default());
 
         if let Some(scope_diagnostics) = result.diagnostics() {

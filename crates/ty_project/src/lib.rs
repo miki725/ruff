@@ -20,17 +20,19 @@ use ruff_db::diagnostic::{
 };
 use ruff_db::files::{File, FilePath, system_path_to_directory, system_path_to_file};
 use ruff_db::parsed::parsed_module;
+use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf, deduplicate_nested_paths};
 use rustc_hash::FxHashSet;
 use salsa::{Database, Durability, Setter};
 pub use script::script_tag;
 use std::backtrace::BacktraceStatus;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, hash_set};
 use std::iter::FusedIterator;
 use std::panic::{AssertUnwindSafe, UnwindSafe};
 use std::sync::Arc;
-use ty_python_core::ProgramFile;
 use ty_python_core::program::{FallibleStrategy, Program, ProgramSettings, PythonEnvironmentError};
+use ty_python_core::{ProgramFile, semantic_index};
 pub use ty_python_semantic::Db as SemanticDb;
 use ty_python_semantic::dependency::{DependencyMetadata, DependencyProjectKind};
 use ty_python_semantic::lint::RuleSelection;
@@ -538,6 +540,7 @@ impl Project {
         let check_start = ruff_db::Instant::now();
         let initial_full_check =
             matches!(files, ProjectFiles::Indexed(_)) && !db.has_completed_full_check();
+        let parallel_scopes = initial_full_check && rayon::current_num_threads() > 1;
 
         files
             .parallel_checks(db, initial_full_check)
@@ -557,10 +560,15 @@ impl Project {
                     tracing::debug_span!(parent: &project_span, "check_file", ?file);
                 let _entered = check_file_span.entered();
                 let program_file = db.program_file(file);
+                let result = if parallel_scopes {
+                    check_with_scope_workers(db, program_file)
+                } else {
+                    check_file_impl(db, program_file).map(Cow::Borrowed)
+                };
 
-                match check_file_impl(db, program_file) {
+                match result {
                     Ok(diagnostics) => {
-                        reporter.report_checked_file(db, file, diagnostics);
+                        reporter.report_checked_file(db, file, &diagnostics);
 
                         // This is outside `check_file_impl` to avoid that opening or closing
                         // a file invalidates the `check_file_impl` query of every file!
@@ -1035,6 +1043,71 @@ pub enum ProjectReloadResult {
         /// Whether the indexed project files changed.
         files_changed: bool,
     },
+}
+
+/// Schedule scope inference outside the Salsa query stack. The tracked file check
+/// then reads the same results in source order, recording the usual dependencies.
+fn check_with_scope_workers<'db>(
+    db: &'db ProjectDatabase,
+    file: ProgramFile<'db>,
+) -> Result<Cow<'db, [Diagnostic]>, &'db Diagnostic> {
+    let prefetch = prefetch_file_scopes(db, file);
+    let mut diagnostics = Cow::Borrowed(check_file_impl(db, file)?);
+    // A panic on a worker may be transient, or the collector may see only a
+    // propagated panic. Preserve the worker's original diagnostic and backtrace.
+    if let Err(panic) = prefetch
+        && !diagnostics.contains(&panic)
+    {
+        diagnostics.to_mut().push(panic);
+    }
+    Ok(diagnostics)
+}
+
+fn prefetch_file_scopes(db: &ProjectDatabase, file: ProgramFile<'_>) -> Result<(), Diagnostic> {
+    let source = file.file(db);
+    let scopes = catch(
+        db,
+        source,
+        AssertUnwindSafe(|| {
+            if !should_check_semantics(db, source) || source_text(db, source).read_error().is_some()
+            {
+                return Vec::new();
+            }
+            let index = semantic_index(db, file);
+            let mut scopes: Vec<_> = index
+                .independent_scopes()
+                .map(|id| {
+                    let table = index.place_table(id);
+                    let places = table.symbols().len() + table.members().len();
+                    (places, index.scope_id(id))
+                })
+                .collect();
+            // The number of distinct names and member accesses approximates the
+            // amount of inference work without visiting the AST a second time.
+            scopes.sort_by_key(|(places, _)| std::cmp::Reverse(*places));
+            scopes
+        }),
+    )?;
+    if scopes.len() <= 1 {
+        return Ok(());
+    }
+
+    // As with files, let each worker pull the next heaviest scope. The same
+    // pool can divide its time between files and scopes without fixed batches.
+    scopes
+        .into_iter()
+        .par_bridge()
+        .map_with_db(db, |db, (_, scope)| {
+            // Panic capture is thread-local, including on a worker that steals this scope.
+            catch(
+                db,
+                source,
+                AssertUnwindSafe(|| {
+                    ty_python_semantic::types::prefetch_scope(db, scope);
+                }),
+            )
+        })
+        .collect()
 }
 
 #[salsa::tracked(returns(as_deref), heap_size=ruff_memory_usage::heap_size)]

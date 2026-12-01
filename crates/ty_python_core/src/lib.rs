@@ -503,6 +503,14 @@ impl<'db> SemanticIndex<'db> {
         self.scope_ids_by_scope.iter().copied()
     }
 
+    /// Scopes that can be inferred without a type context, in source order.
+    /// Lambdas and comprehensions are inferred as part of their enclosing scope.
+    pub fn independent_scopes(&self) -> impl Iterator<Item = FileScopeId> + '_ {
+        self.scopes
+            .iter_enumerated()
+            .filter_map(|(id, scope)| (!scope.accepts_type_context()).then_some(id))
+    }
+
     pub fn symbol_is_global_in_scope(&self, symbol: ScopedSymbolId, scope: FileScopeId) -> bool {
         self.place_table(scope).symbol(symbol).is_global()
     }
