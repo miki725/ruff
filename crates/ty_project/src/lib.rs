@@ -32,6 +32,7 @@ use std::collections::{BTreeSet, hash_set};
 use std::iter::FusedIterator;
 use std::panic::{AssertUnwindSafe, UnwindSafe};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use ty_python_core::program::{FallibleStrategy, Program, ProgramSettings, PythonEnvironmentError};
 use ty_python_core::{FileScopeId, ProgramFile, SemanticIndex, semantic_index};
 pub use ty_python_semantic::Db as SemanticDb;
@@ -541,7 +542,6 @@ impl Project {
         let check_start = ruff_db::Instant::now();
         let initial_full_check =
             matches!(files, ProjectFiles::Indexed(_)) && !db.has_completed_full_check();
-        let parallel_scopes = initial_full_check && rayon::current_num_threads() > 1;
 
         files
             .parallel_checks(db, initial_full_check)
@@ -561,13 +561,8 @@ impl Project {
                     tracing::debug_span!(parent: &project_span, "check_file", ?file);
                 let _entered = check_file_span.entered();
                 let program_file = db.program_file(file);
-                let result = if parallel_scopes {
-                    check_with_scope_workers(db, program_file)
-                } else {
-                    check_file_impl(db, program_file).map(Cow::Borrowed)
-                };
 
-                match result {
+                match check_with_scope_workers(db, program_file) {
                     Ok(diagnostics) => {
                         reporter.report_checked_file(db, file, &diagnostics);
 
@@ -915,8 +910,8 @@ fn check_file(db: &dyn Db, file: File) -> Vec<Diagnostic> {
         return Vec::new();
     }
 
-    check_file_impl(db, db.program_file(file))
-        .map(<[Diagnostic]>::to_vec)
+    check_with_scope_workers(db, db.program_file(file))
+        .map(Cow::into_owned)
         .unwrap_or_else(|diagnostic| vec![diagnostic.clone()])
 }
 
@@ -1049,7 +1044,7 @@ pub enum ProjectReloadResult {
 /// Schedule scope inference outside the Salsa query stack. The tracked file check
 /// then reads the same results in source order, recording the usual dependencies.
 fn check_with_scope_workers<'db>(
-    db: &'db ProjectDatabase,
+    db: &'db dyn Db,
     file: ProgramFile<'db>,
 ) -> Result<Cow<'db, [Diagnostic]>, &'db Diagnostic> {
     let prefetch = prefetch_file_scopes(db, file);
@@ -1064,10 +1059,29 @@ fn check_with_scope_workers<'db>(
     Ok(diagnostics)
 }
 
-fn prefetch_file_scopes(db: &ProjectDatabase, file: ProgramFile<'_>) -> Result<(), Diagnostic> {
+/// Share the scheduling hint across checks of this version of the file. A direct
+/// edit resets the hint. For edits to dependencies, the tracked file check
+/// re-evaluates the affected queries without walking the whole scope tree again.
+#[salsa::tracked(returns(ref), no_eq)]
+fn scope_prefetch_completed(db: &dyn Db, file: ProgramFile<'_>) -> AtomicBool {
+    let source = file.file(db);
+    let _ = source.revision(db);
+    let _ = source.source_text_override(db);
+    AtomicBool::new(false)
+}
+
+fn prefetch_file_scopes(db: &dyn Db, file: ProgramFile<'_>) -> Result<(), Diagnostic> {
     // Amortize scheduling over at least this many scopes after the module,
     // which is always the first item returned by `independent_scopes`.
     const MIN_NON_MODULE_SCOPES: usize = 4;
+
+    if rayon::current_num_threads() == 1 {
+        return Ok(());
+    }
+    let completed = scope_prefetch_completed(db, file);
+    if completed.load(Ordering::Relaxed) {
+        return Ok(());
+    }
 
     let source = file.file(db);
     let index = catch(
@@ -1081,13 +1095,18 @@ fn prefetch_file_scopes(db: &ProjectDatabase, file: ProgramFile<'_>) -> Result<(
             Some(semantic_index(db, file))
         }),
     )?;
-    if let Some(index) = index
-        && index
+    if let Some(index) = index {
+        if index
             .independent_scopes()
             .nth(MIN_NON_MODULE_SCOPES)
             .is_some()
-    {
-        prefetch_subtree(db, source, index, FileScopeId::global())?;
+        {
+            prefetch_subtree(db, source, index, FileScopeId::global())?;
+        }
+
+        // Mark completion last so a cancelled prefetch can be retried. Concurrent
+        // checks can both start here, sharing the underlying Salsa inference queries.
+        completed.store(true, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -1129,7 +1148,9 @@ fn prefetch_subtree(
                 return children
                     .into_iter()
                     .par_bridge()
-                    .map_with_db(db, |db, (_, child)| prefetch_subtree(db, source, index, child))
+                    .map_with_db(db, |db, (_, child)| {
+                        prefetch_subtree(db, source, index, child)
+                    })
                     .collect();
             }
         }
