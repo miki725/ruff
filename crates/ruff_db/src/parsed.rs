@@ -13,7 +13,7 @@ use ruff_python_parser::{
     parse_string_annotation, parse_unchecked,
 };
 
-use crate::files::File;
+use crate::files::{File, FilePath, FileRootKind};
 use crate::source::{read_source_text, source_text};
 use crate::{Db, PythonFile};
 
@@ -24,7 +24,7 @@ use crate::{Db, PythonFile};
 /// AST even if the file contains syntax errors. The parse errors
 /// are then accessible through [`ParsedSyntax::errors`].
 ///
-/// Salsa invalidates the result when the source or the decision to keep tokens changes.
+/// Salsa invalidates the result when the source changes.
 /// Comparing two ASTs would be expensive because every offset change is reflected in the
 /// AST. Ruff's AST also lacks the `Eq` implementation Salsa requires for this comparison.
 ///
@@ -44,9 +44,9 @@ pub fn parsed_module(db: &dyn Db, file: PythonFile<'_>) -> ParsedModule {
 
 /// Returns a handle to the token stream for `file`, sharing the [`parsed_module()`] memo.
 ///
-/// We keep tokens for notebooks and files selected by [`Db::should_retain_tokens`].
-/// For other files, the first [`ModuleTokens::load`] reparses the source and caches
-/// the tokens for the lifetime of the indexed module.
+/// For installed packages and bundled stubs, we usually only need the syntax tree.
+/// If we discarded the tokens, the first [`ModuleTokens::load`] reparses the source
+/// and caches the tokens for the lifetime of the indexed module.
 pub fn module_tokens<'db>(db: &'db dyn Db, file: PythonFile<'db>) -> ModuleTokens<'db> {
     ModuleTokens {
         module: parsed_module(db, file),
@@ -111,6 +111,22 @@ enum ParseRequest {
     Tokens,
 }
 
+/// Estimate whether we'll only need the syntax tree. Keep tokens for project files
+/// even when they're closed, since editor requests can still need them.
+///
+/// A root's kind can become stale when search paths change. A wrong guess only
+/// affects the cost of loading tokens.
+fn should_defer_tokens(db: &dyn Db, path: &FilePath) -> bool {
+    match path {
+        FilePath::Vendored(_) => true,
+        FilePath::System(path) => db
+            .files()
+            .root(db, path)
+            .is_some_and(|root| root.kind_at_time_of_creation(db) == FileRootKind::SitePackages),
+        FilePath::SystemVirtual(_) => false,
+    }
+}
+
 fn parse_and_index(
     db: &dyn Db,
     file: File,
@@ -119,7 +135,8 @@ fn parse_and_index(
 ) -> Arc<indexed::IndexedModule> {
     // A bundled stub's AST is often enough for type inference. Only cache its decompressed
     // source if a caller asks for the text itself.
-    let source = if file.path(db).is_vendored_path() {
+    let path = file.path(db);
+    let source = if path.is_vendored_path() {
         read_source_text(db, file)
     } else {
         source_text(db, file)
@@ -139,11 +156,8 @@ fn parse_and_index(
         .try_into_module()
         .expect("PySourceType always parses into a module")
         .into_parts();
-    let tokens = match request {
-        ParseRequest::Syntax => db.should_retain_tokens(file).then_some(tokens),
-        ParseRequest::Tokens => Some(tokens),
-    };
-    indexed::IndexedModule::new(syntax, tokens)
+    let keep_tokens = matches!(request, ParseRequest::Tokens) || !should_defer_tokens(db, path);
+    indexed::IndexedModule::new(syntax, keep_tokens.then_some(tokens))
 }
 
 pub fn parsed_string_annotation(
@@ -1077,7 +1091,7 @@ class C[T](Base, metaclass=Meta):
 mod tests {
     use crate::Db;
     use crate::PythonFile;
-    use crate::files::{system_path_to_file, vendored_path_to_file};
+    use crate::files::{FileRootKind, system_path_to_file, vendored_path_to_file};
     use crate::parsed::{module_tokens, parsed_module};
     use crate::source::source_text;
     use crate::system::{
@@ -1127,9 +1141,39 @@ mod tests {
     }
 
     #[test]
+    fn token_retention_uses_the_closest_file_root() -> crate::system::Result<()> {
+        let mut db = TestDb::new();
+        for (path, kind) in [
+            ("/project", FileRootKind::Project),
+            ("/project/.venv/site-packages", FileRootKind::SitePackages),
+            ("/external", FileRootKind::SearchPath),
+        ] {
+            db.files().try_add_root(&db, SystemPath::new(path), kind);
+        }
+
+        for (path, keep_tokens) in [
+            ("/project/main.py", true),
+            ("/project/.venv/site-packages/dependency.pyi", false),
+            ("/external/module.py", true),
+        ] {
+            db.write_file(path, "x: int")?;
+            let file = system_path_to_file(&db, path).unwrap();
+            let file = PythonFile::new(&db, file, PythonVersion::latest_ty());
+            let parsed = parsed_module(&db, file).load(&db);
+            assert_eq!(parsed.indexed.tokens.get().is_some(), keep_tokens, "{path}");
+            let tokens = module_tokens(&db, file).load(&db);
+            assert!(!tokens.is_empty());
+            assert_eq!(parsed.indexed.tokens.get(), Some(&*tokens));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn notebook_always_keeps_cell_tokens() -> crate::system::Result<()> {
-        let mut db = TestDb::with_deferred_tokens();
-        let path = SystemPath::new("test.ipynb");
+        let mut db = TestDb::new();
+        db.files()
+            .try_add_root(&db, SystemPath::new("/lib"), FileRootKind::SitePackages);
+        let path = SystemPath::new("/lib/test.ipynb");
         db.write_file(
             path,
             r#"{
@@ -1195,7 +1239,7 @@ mod tests {
 
     #[test]
     fn vendored_file() {
-        let mut db = TestDb::with_deferred_tokens();
+        let mut db = TestDb::new();
 
         let mut vendored_builder = VendoredFileSystemBuilder::new(CompressionMethod::Stored);
         vendored_builder

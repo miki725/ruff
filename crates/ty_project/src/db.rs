@@ -691,11 +691,6 @@ impl SourceDb for ProjectDatabase {
     fn files(&self) -> &Files {
         &self.files
     }
-
-    fn should_retain_tokens(&self, file: File) -> bool {
-        self.project
-            .is_some_and(|project| project.should_retain_tokens(self, file))
-    }
 }
 
 #[salsa::db]
@@ -880,10 +875,6 @@ pub(crate) mod testing {
 
         fn files(&self) -> &Files {
             &self.files
-        }
-
-        fn should_retain_tokens(&self, file: File) -> bool {
-            self.project().should_retain_tokens(self, file)
         }
     }
 

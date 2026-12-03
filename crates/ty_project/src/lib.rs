@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use ruff_db::diagnostic::{
     Annotation, Diagnostic, DiagnosticId, Severity, Span, SubDiagnostic, SubDiagnosticSeverity,
 };
-use ruff_db::files::{File, FilePath, system_path_to_directory, system_path_to_file};
+use ruff_db::files::{File, system_path_to_directory, system_path_to_file};
 use ruff_db::parsed::parsed_module;
 use ruff_db::system::{SystemPath, SystemPathBuf, deduplicate_nested_paths};
 use rustc_hash::FxHashSet;
@@ -389,19 +389,6 @@ impl Project {
             .is_file_included(path, GlobFilterCheckMode::Adhoc)
     }
 
-    /// Estimate which files need tokens without walking the project during parsing.
-    /// Ignored files can keep extra tokens without affecting their diagnostics.
-    fn should_retain_tokens(self, db: &dyn Db, file: File) -> bool {
-        match file.path(db) {
-            FilePath::Vendored(_) => false,
-            _ if self.check_mode(db) == CheckMode::OpenFiles => db.is_open_file(file),
-            FilePath::SystemVirtual(_) => true,
-            FilePath::System(path) => {
-                self.is_file_included(db, path).is_included() || db.is_open_file(file)
-            }
-        }
-    }
-
     fn is_directory_included(self, db: &dyn Db, path: &SystemPath) -> bool {
         matches!(
             ProjectFilesFilter::from_project(db, self)
@@ -624,16 +611,9 @@ impl Project {
         removed
     }
 
-    pub fn set_included_paths(self, db: &mut dyn Db, mut paths: Vec<SystemPathBuf>) {
+    pub fn set_included_paths(self, db: &mut dyn Db, paths: Vec<SystemPathBuf>) {
         tracing::debug!("Setting included paths: {paths}", paths = paths.len());
 
-        // The walker resolves relative paths, but inclusion checks compare them
-        // directly with the absolute paths stored on files.
-        for path in &mut paths {
-            if !path.is_absolute() {
-                *path = SystemPath::absolute(path.as_path(), db.system().current_directory());
-            }
-        }
         self.set_included_paths_list(db).to(paths);
         self.reload_files(db);
     }
@@ -1251,7 +1231,6 @@ mod tests {
     use crate::db::Db as _;
     use crate::db::testing::TestDb;
     use crate::{IncludeResult, ProjectMetadata};
-    use ruff_db::Db as _;
     use ruff_db::files::system_path_to_file;
     use ruff_db::parsed::parsed_module;
     use ruff_db::source::source_text;
@@ -1260,32 +1239,6 @@ mod tests {
     use ty_python_core::semantic_index;
     use ty_python_semantic::Db as _;
     use ty_python_semantic::types::check_types;
-
-    #[test]
-    fn parsing_does_not_index_the_project() -> anyhow::Result<()> {
-        let mut db = TestDb::new(ProjectMetadata::new(
-            "test",
-            SystemPathBuf::from("/project"),
-        ));
-        db.write_file("/project/src/main.py", "import dependency")?;
-        db.write_file("/project/dependency.py", "x = 1")?;
-        let main = system_path_to_file(&db, "/project/src/main.py")?;
-        let dependency = system_path_to_file(&db, "/project/dependency.py")?;
-        let project = db.project();
-        project.set_included_paths(&mut db, vec!["project/src".into()]);
-
-        for file in [main, dependency] {
-            parsed_module(&db, db.program_file(file).python_file(&db)).load(&db);
-        }
-        assert!(db.should_retain_tokens(main));
-        assert!(!db.should_retain_tokens(dependency));
-        assert!(project.file_set(&db).is_lazy());
-
-        project.open_file(&mut db, dependency);
-        assert!(db.should_retain_tokens(dependency));
-        assert!(project.file_set(&db).is_lazy());
-        Ok(())
-    }
 
     #[test]
     fn check_file_skips_type_checking_when_file_cant_be_read() -> ruff_db::system::Result<()> {

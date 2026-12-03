@@ -78,13 +78,6 @@ pub trait Db: salsa::Database {
     fn vendored(&self) -> &VendoredFileSystem;
     fn system(&self) -> &dyn System;
     fn files(&self) -> &Files;
-
-    /// Returns whether to cache the tokens from the initial parse of `file`.
-    ///
-    /// This runs during parsing, so it must not depend on [`parsed::parsed_module()`].
-    fn should_retain_tokens(&self, _file: File) -> bool {
-        true
-    }
 }
 
 static MAX_PARALLELISM: OnceLock<NonZeroUsize> = OnceLock::new();
@@ -137,19 +130,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::Db;
-    use crate::files::{File, Files};
+    use crate::files::Files;
     use crate::system::TestSystem;
     use crate::system::{DbWithTestSystem, System};
     use crate::vendored::VendoredFileSystem;
 
     type Events = Arc<Mutex<Vec<salsa::Event>>>;
-
-    #[derive(Clone, Copy, Default, Eq, PartialEq)]
-    enum TokenPolicy {
-        #[default]
-        Retain,
-        Defer,
-    }
 
     /// Database that can be used for testing.
     ///
@@ -162,7 +148,6 @@ mod tests {
         system: TestSystem,
         vendored: VendoredFileSystem,
         events: Events,
-        token_policy: TokenPolicy,
     }
 
     impl TestDb {
@@ -180,15 +165,7 @@ mod tests {
                 system: TestSystem::default(),
                 vendored: VendoredFileSystem::default(),
                 events,
-                token_policy: TokenPolicy::Retain,
                 files: Files::default(),
-            }
-        }
-
-        pub(crate) fn with_deferred_tokens() -> Self {
-            Self {
-                token_policy: TokenPolicy::Defer,
-                ..Self::new()
             }
         }
 
@@ -222,10 +199,6 @@ mod tests {
 
         fn files(&self) -> &Files {
             &self.files
-        }
-
-        fn should_retain_tokens(&self, _file: File) -> bool {
-            self.token_policy == TokenPolicy::Retain
         }
     }
 
