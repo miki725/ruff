@@ -27,12 +27,13 @@ use salsa::{Database, Durability, Setter};
 pub use script::script_tag;
 use std::backtrace::BacktraceStatus;
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, hash_set};
 use std::iter::FusedIterator;
 use std::panic::{AssertUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 use ty_python_core::program::{FallibleStrategy, Program, ProgramSettings, PythonEnvironmentError};
-use ty_python_core::{ProgramFile, semantic_index};
+use ty_python_core::{FileScopeId, ProgramFile, SemanticIndex, semantic_index};
 pub use ty_python_semantic::Db as SemanticDb;
 use ty_python_semantic::dependency::{DependencyMetadata, DependencyProjectKind};
 use ty_python_semantic::lint::RuleSelection;
@@ -1065,49 +1066,67 @@ fn check_with_scope_workers<'db>(
 
 fn prefetch_file_scopes(db: &ProjectDatabase, file: ProgramFile<'_>) -> Result<(), Diagnostic> {
     let source = file.file(db);
-    let scopes = catch(
+    let index = catch(
         db,
         source,
         AssertUnwindSafe(|| {
             if !should_check_semantics(db, source) || source_text(db, source).read_error().is_some()
             {
-                return Vec::new();
+                return None;
             }
-            let index = semantic_index(db, file);
-            let mut scopes: Vec<_> = index
-                .independent_scopes()
-                .map(|id| {
-                    let table = index.place_table(id);
-                    let places = table.symbols().len() + table.members().len();
-                    (places, index.scope_id(id))
-                })
-                .collect();
-            // The number of distinct names and member accesses approximates the
-            // amount of inference work without visiting the AST a second time.
-            scopes.sort_by_key(|(places, _)| std::cmp::Reverse(*places));
-            scopes
+            Some(semantic_index(db, file))
         }),
     )?;
-    if scopes.len() <= 1 {
-        return Ok(());
+    if let Some(index) = index
+        && index.independent_scopes().nth(1).is_some()
+    {
+        prefetch_subtree(db, source, index, FileScopeId::global())?;
     }
+    Ok(())
+}
 
-    // As with files, let each worker pull the next heaviest scope. The same
-    // pool can divide its time between files and scopes without fixed batches.
-    scopes
-        .into_iter()
-        .par_bridge()
-        .map_with_db(db, |db, (_, scope)| {
-            // Panic capture is thread-local, including on a worker that steals this scope.
-            catch(
-                db,
-                source,
-                AssertUnwindSafe(|| {
-                    ty_python_semantic::types::prefetch_scope(db, scope);
-                }),
-            )
-        })
-        .collect()
+fn prefetch_subtree(
+    db: &dyn Db,
+    source: File,
+    index: &SemanticIndex<'_>,
+    mut parent: FileScopeId,
+) -> Result<(), Diagnostic> {
+    loop {
+        // A child can depend on bindings in its enclosing scope. Starting it early
+        // can change which query first encounters a cycle and how inference converges.
+        catch(
+            db,
+            source,
+            AssertUnwindSafe(|| {
+                ty_python_semantic::types::prefetch_scope(db, index.scope_id(parent));
+            }),
+        )?;
+
+        // Lambdas and comprehensions are inferred with their parent. Any scopes
+        // nested inside these expressions are themselves lambdas or comprehensions.
+        let mut children: Vec<_> = index
+            .child_scopes(parent)
+            .filter(|(_, scope)| !scope.accepts_type_context())
+            .map(|(id, _)| {
+                let table = index.place_table(id);
+                let places = table.symbols().len() + table.members().len();
+                (places, id)
+            })
+            .collect();
+        match children.as_slice() {
+            [] => return Ok(()),
+            [(_, child)] => parent = *child,
+            _ => {
+                // Start siblings with more names and member accesses first.
+                children.sort_by_key(|(places, _)| Reverse(*places));
+                return children
+                    .into_iter()
+                    .par_bridge()
+                    .map_with_db(db, |db, (_, child)| prefetch_subtree(db, source, index, child))
+                    .collect();
+            }
+        }
+    }
 }
 
 #[salsa::tracked(returns(as_deref), heap_size=ruff_memory_usage::heap_size)]

@@ -4,6 +4,7 @@
 )]
 use ruff_python_ast as ast;
 use std::iter::{FusedIterator, once};
+use std::ops::Range;
 use std::sync::Arc;
 
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
@@ -980,17 +981,15 @@ impl FusedIterator for DescendantsIter<'_> {}
 impl ExactSizeIterator for DescendantsIter<'_> {}
 
 pub struct ChildrenIter<'a> {
-    parent: FileScopeId,
-    descendants: DescendantsIter<'a>,
+    scopes: &'a IndexSlice<FileScopeId, Scope>,
+    remaining: Range<FileScopeId>,
 }
 
 impl<'a> ChildrenIter<'a> {
     fn new(scopes: &'a IndexSlice<FileScopeId, Scope>, parent: FileScopeId) -> Self {
-        let descendants = DescendantsIter::new(scopes, parent);
-
         Self {
-            parent,
-            descendants,
+            scopes,
+            remaining: scopes[parent].descendants(),
         }
     }
 }
@@ -999,8 +998,14 @@ impl<'a> Iterator for ChildrenIter<'a> {
     type Item = (FileScopeId, &'a Scope);
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.descendants
-            .find(|(_, scope)| scope.parent() == Some(self.parent))
+        if self.remaining.is_empty() {
+            return None;
+        }
+        let id = self.remaining.start;
+        let child = &self.scopes[id];
+        // Scopes are indexed in preorder, so the next sibling follows this child's subtree.
+        self.remaining.start = child.descendants().end;
+        Some((id, child))
     }
 }
 

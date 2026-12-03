@@ -149,7 +149,8 @@ impl Scope {
         self.node().scope_kind()
     }
 
-    pub(super) fn accepts_type_context(&self) -> bool {
+    /// Whether inference may need a type context from the enclosing scope.
+    pub fn accepts_type_context(&self) -> bool {
         matches!(
             self.node(),
             NodeWithScopeKind::Lambda(_)
