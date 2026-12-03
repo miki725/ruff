@@ -154,7 +154,7 @@ The class returns `int` from `__getattr__` and accepts `int` in `__setattr__`. R
 lower bound on `T`, and writing `x` gives the matching upper bound.
 
 ```py
-from typing import Never, Protocol, overload
+from typing import Literal, Never, Protocol, overload
 
 class Mutable[T](Protocol):
     @property
@@ -180,10 +180,12 @@ write(C(), "bad")  # error: [invalid-argument-type]
 ```
 
 An overload that accepts `int` still supplies an upper bound when the fallback rejects every other
-write.
+write. The overload for `y` has no bearing on the type of `x`.
 
 ```py
 class Restricted(C):
+    @overload
+    def __setattr__(self, name: Literal["y"], value: object) -> Never: ...
     @overload
     def __setattr__(self, name: str, value: int) -> None: ...
     @overload

@@ -1872,7 +1872,9 @@ impl<'c, 'db> TypeRelationChecker<'_, 'c, 'db> {
         else {
             return self.never();
         };
-        if bindings.has_non_returning_case(db, env) {
+        if bindings.has_non_returning_case(db, env)
+            || self.rejects_narrower_setattr_write(db, &bindings, name, value)
+        {
             return self.never();
         }
 
@@ -1883,6 +1885,66 @@ impl<'c, 'db> TypeRelationChecker<'_, 'c, 'db> {
                 variants.into_iter().when_all(db, self.constraints, check)
             })
         })
+    }
+
+    /// An `object` fallback can accept the whole write even though an `int` overload
+    /// raises. Try narrower writes permitted by the protocol and let the binder
+    /// decide which overload the receiver and attribute name actually select.
+    fn rejects_narrower_setattr_write(
+        &self,
+        db: &'db dyn Db,
+        bindings: &Bindings<'db>,
+        name: Type<'db>,
+        value: Type<'db>,
+    ) -> bool {
+        let env = self.env;
+        for callable in bindings.iter_flat() {
+            for overload in callable.overloads() {
+                let signature = &overload.signature;
+                if !signature.return_ty.resolve_type_alias(db).is_never() {
+                    continue;
+                }
+                let Some(mut candidate) = overload.declared_argument_type(callable, 1) else {
+                    continue;
+                };
+                if let Some(receiver) = callable.typing_self_type(db) {
+                    candidate = candidate.bind_self_typevars(db, env, receiver);
+                }
+                if may_contain_signature_typevar(db, env, signature, candidate) {
+                    // A nested type like dict[T, T] needs a consistent specialization.
+                    let Type::TypeVar(var) = candidate.resolve_type_alias(db) else {
+                        continue;
+                    };
+                    candidate = var.require_bound_or_constraints(db, env).as_type(db, env);
+                }
+
+                // Assignability needs one valid materialization of the protocol.
+                // Subtyping must permit every write in every materialization.
+                let required = if self.relation.is_assignability() {
+                    value.bottom_materialization(db, env)
+                } else {
+                    value.top_materialization(db, env)
+                };
+                let candidate = candidate.expand_top_level_aliases(db, env);
+                let candidates = match candidate {
+                    Type::Union(union) => union.elements(db),
+                    _ => std::slice::from_ref(&candidate),
+                };
+                for &candidate in candidates {
+                    let ty = IntersectionType::from_two_elements(db, env, required, candidate);
+                    if ty != value
+                        && !ty.is_never()
+                        && callable
+                            .callable_type
+                            .try_call(db, env, &CallArguments::positional([name, ty]))
+                            .is_ok_and(|bound| bound.has_non_returning_case(db, env))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Apply the active relation to the required positional call. Unlike a concrete call,

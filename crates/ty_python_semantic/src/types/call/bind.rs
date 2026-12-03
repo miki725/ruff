@@ -6097,9 +6097,7 @@ impl<'db> ArgumentRelation<'db> {
             argument_index,
             adjusted_argument_index,
             matched_parameter,
-            declared_type: matched_parameter
-                .expected_type
-                .unwrap_or_else(|| parameter.annotated_type()),
+            declared_type: matched_parameter.declared_type(parameter),
             argument_type,
             has_starred_annotation: parameter.has_starred_annotation(),
         }
@@ -8984,6 +8982,14 @@ pub struct MatchedParameter<'db> {
     provenance: InvalidArgumentTypeProvenance<'db>,
 }
 
+impl<'db> MatchedParameter<'db> {
+    /// An unpacked variadic parameter can specify a different type for each position.
+    fn declared_type(self, parameter: &Parameter<'db>) -> Type<'db> {
+        self.expected_type
+            .unwrap_or_else(|| parameter.annotated_type())
+    }
+}
+
 impl<'db> MatchedArgument<'db> {
     /// Returns an iterator over the matched parameters.
     fn iter(&self) -> impl Iterator<Item = MatchedParameter<'db>> + '_ {
@@ -9477,6 +9483,20 @@ impl<'db> Binding<'db> {
             parameter_tys: Box::from([]),
             errors: vec![],
         }
+    }
+
+    /// The declared type for one call argument, before generic specialization.
+    /// A variadic parameter can give each tuple position a different type.
+    pub(in crate::types) fn declared_argument_type(
+        &self,
+        binding: &CallableBinding<'db>,
+        argument_index: usize,
+    ) -> Option<Type<'db>> {
+        let argument = self.matched_argument_for_call_argument(binding, argument_index)?;
+        let [matched] = argument.parameters.as_slice() else {
+            return None;
+        };
+        Some(matched.declared_type(&self.signature.parameters()[matched.index]))
     }
 
     /// Returns the matched-argument entry for a source call argument.

@@ -3864,6 +3864,66 @@ static_assert(is_subtype_of(RejectsTrue, WritableX[Literal[False]]))
 static_assert(not is_subtype_of(RejectsTrue, WritableX[bool]))
 ```
 
+A setter can accept `object` and still reject some writes allowed by the protocol. Here the
+constrained overload rejects integers and bytes, except that the earlier overload accepts booleans
+for `x`. The overload for `y` has no effect on writes to `x`.
+
+```py
+type Blocked = Never
+
+class Restricted:
+    def __getattr__(self, name: str) -> object:
+        return 0
+
+    @overload
+    def __setattr__(self, name: Literal["y"], value: int) -> Never: ...
+    @overload
+    def __setattr__(self, name: Literal["x"], value: bool) -> None: ...
+    @overload
+    def __setattr__[T: (int, bytes)](self, name: str, value: T) -> Blocked: ...
+    @overload
+    def __setattr__(self, name: str, value: object) -> None: ...
+    def __setattr__(self, name: str, value: object) -> None: ...
+
+Restricted().x = 1  # error: [invalid-assignment]
+Restricted().y = True  # error: [invalid-assignment]
+booleans: WritableX[bool] = Restricted()
+strings: WritableX[str] = Restricted()
+union: WritableX[int | str] = Restricted()  # error: [invalid-assignment]
+alias: WritableX[Value] = Restricted()  # error: [invalid-assignment]
+broad: WritableX[object] = Restricted()  # error: [invalid-assignment]
+static_assert(not is_subtype_of(Restricted, WritableX[object]))
+```
+
+For assignability, `Any` can stand for `str`, which the setter accepts. Subtyping requires the
+setter to accept every possible choice, including `int`.
+
+```py
+static_assert(is_assignable_to(Restricted, WritableX[Any]))
+static_assert(not is_subtype_of(Restricted, WritableX[Any]))
+```
+
+Both parameters of `dict` are invariant. No single choice of `T` makes the first overload apply to
+`dict[int, str]`, so the fallback accepts the write.
+
+```py
+class MatchingKeysAndValues:
+    def __getattr__(self, name: str) -> object:
+        return {}
+
+    @overload
+    def __setattr__[T](self, name: str, value: dict[T, T]) -> Never: ...
+    @overload
+    def __setattr__(self, name: str, value: object) -> None: ...
+    def __setattr__(self, name: str, value: object) -> None: ...
+
+def assign_dict(value: dict[int, str]) -> None:
+    MatchingKeysAndValues().x = value
+
+different: WritableX[dict[int, str]] = MatchingKeysAndValues()
+same: WritableX[dict[int, int]] = MatchingKeysAndValues()  # error: [invalid-assignment]
+```
+
 A variadic setter can accept both arguments through `*args`. When the annotation unpacks a tuple,
 its second element gives the accepted value type.
 
