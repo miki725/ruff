@@ -1065,6 +1065,10 @@ fn check_with_scope_workers<'db>(
 }
 
 fn prefetch_file_scopes(db: &ProjectDatabase, file: ProgramFile<'_>) -> Result<(), Diagnostic> {
+    // Amortize scheduling over at least this many scopes after the module,
+    // which is always the first item returned by `independent_scopes`.
+    const MIN_NON_MODULE_SCOPES: usize = 4;
+
     let source = file.file(db);
     let index = catch(
         db,
@@ -1078,7 +1082,10 @@ fn prefetch_file_scopes(db: &ProjectDatabase, file: ProgramFile<'_>) -> Result<(
         }),
     )?;
     if let Some(index) = index
-        && index.independent_scopes().nth(1).is_some()
+        && index
+            .independent_scopes()
+            .nth(MIN_NON_MODULE_SCOPES)
+            .is_some()
     {
         prefetch_subtree(db, source, index, FileScopeId::global())?;
     }
