@@ -15,6 +15,7 @@ use crate::{Db, ReferenceKind, ReferenceTarget};
 use rayon::prelude::*;
 use ruff_db::files::File;
 use ruff_db::parsed::parsed_module;
+use ruff_db::system::SystemPath;
 use ruff_python_ast::find_node::CoveringNode;
 use ruff_python_ast::token::Tokens;
 use ruff_python_ast::{
@@ -104,13 +105,16 @@ pub(crate) fn references(
         .definitions(&model, mode.to_import_alias_resolution())?
         .goto_declaration(&model, goto_target)?;
     let import_alias_resolution = mode.to_import_alias_resolution();
+    let conftest_cutoff = db.project().root(db);
     // An identifier can have both ordinary Python references and pytest fixture references.
     // Keep its Python definitions alongside any fixture roots used for the same search.
     let fixture_target = matches!(
         mode,
         ReferencesMode::References | ReferencesMode::ReferencesSkipDeclaration
     )
-    .then(|| FixtureReferenceTarget::from_goto_target(&model, goto_target, &target_text))
+    .then(|| {
+        FixtureReferenceTarget::from_goto_target(&model, goto_target, &target_text, conftest_cutoff)
+    })
     .flatten();
     let fixture_resolution = fixture_target.map(|target| target.resolution);
 
@@ -129,6 +133,7 @@ pub(crate) fn references(
         target_definitions,
         import_alias_resolution,
         fixture_resolution,
+        conftest_cutoff,
     };
     references_for_search(
         db,
@@ -171,7 +176,7 @@ fn references_for_search(
             // Fixtures in plugins registered through `pytest_plugins` can request the target
             // fixture, and those plugins can be outside the project.
             files.extend(
-                pytest_registered_plugin_files(db, file)
+                pytest_registered_plugin_files(db, file, search.conftest_cutoff)
                     .iter()
                     .map(|plugin| plugin.file(db)),
             );
@@ -418,6 +423,7 @@ impl<'db> FixtureReferenceTarget<'db> {
             target_definitions: Definitions::new(Vec::new()),
             import_alias_resolution: ImportAliasResolution::PreserveAliases,
             fixture_resolution: Some(self.resolution),
+            conftest_cutoff: db.project().root(db),
         };
         references_for_search(db, file, &search, mode, false, false)
     }
@@ -426,6 +432,7 @@ impl<'db> FixtureReferenceTarget<'db> {
         model: &SemanticModel<'db>,
         goto_target: &GotoTarget<'_>,
         name: &str,
+        conftest_cutoff: &SystemPath,
     ) -> Option<Self> {
         let definitions = goto_target.definitions(model, ImportAliasResolution::PreserveAliases)?;
         let mut resolution = FixtureReferenceResolution::default();
@@ -438,6 +445,7 @@ impl<'db> FixtureReferenceTarget<'db> {
                 model.db(),
                 definition,
                 name,
+                conftest_cutoff,
             ));
         }
 
@@ -465,6 +473,7 @@ struct LocalReferenceSearch<'db> {
     target_definitions: Definitions<'db>,
     import_alias_resolution: ImportAliasResolution,
     fixture_resolution: Option<FixtureReferenceResolution<'db>>,
+    conftest_cutoff: &'db SystemPath,
 }
 
 /// The name sources used to match fixture references and the files visited to find them.
@@ -487,6 +496,7 @@ fn fixture_reference_resolution_for_definition<'db>(
     db: &'db dyn SemanticDb,
     definition: Definition<'db>,
     name: &str,
+    conftest_cutoff: &SystemPath,
 ) -> FixtureReferenceResolution<'db> {
     let mut resolution = FixtureReferenceResolution::default();
 
@@ -497,7 +507,9 @@ fn fixture_reference_resolution_for_definition<'db>(
     match definition.kind(db) {
         DefinitionKind::Parameter(_) => {
             // Fixture requests can use either a binding name or an explicit decorator name.
-            for binding in fixture_bindings_for_parameter(db, definition) {
+            for binding in
+                fixture_bindings_for_parameter(db, definition, conftest_cutoff.to_path_buf())
+            {
                 binding
                     .exposures()
                     .iter()
@@ -870,6 +882,7 @@ impl<'a> LocalReferencesFinder<'a> {
                     self.model.db(),
                     definition,
                     self.search.target_text,
+                    self.search.conftest_cutoff,
                 );
                 !resolution.roots.is_disjoint(&fixture_resolution.roots)
             })

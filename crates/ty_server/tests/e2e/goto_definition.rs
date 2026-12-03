@@ -1,5 +1,9 @@
 use anyhow::Result;
-use lsp_types::Position;
+use lsp_types::{
+    DefinitionResponse, Location, PartialResultParams, Position, Range, ReferenceContext,
+    ReferenceParams, ReferencesRequest, TextDocumentIdentifier, TextDocumentPositionParams,
+    WorkDoneProgressParams,
+};
 use ruff_db::system::SystemPath;
 
 use crate::TestServerBuilder;
@@ -53,6 +57,90 @@ from dependency import script_only
 
     let ordinary_definition = server.goto_definition_request(ordinary, Position::new(0, 24));
     insta::assert_json_snapshot!(ordinary_definition, @"null");
+
+    Ok(())
+}
+
+#[test]
+fn pytest_navigation_resolves_conftest_at_project_root() -> Result<()> {
+    let workspace = SystemPath::new("project");
+    let test = "project/tests/test_example.py";
+    let test_source = "def test_use(resource): ...";
+    let conftest = "project/conftest.py";
+    let conftest_source = r"import pytest
+
+@pytest.fixture
+def resource(): ...
+";
+    let site_packages = SystemPath::new(if cfg!(windows) {
+        "project/.venv/Lib/site-packages"
+    } else {
+        "project/.venv/lib/python3.13/site-packages"
+    });
+    let mut server = TestServerBuilder::new()?
+        .with_workspace(workspace, None)?
+        .with_files([
+            (
+                "project/pyproject.toml",
+                r#"
+[tool.ty.environment]
+root = ["src"]
+python = ".venv"
+"#,
+            ),
+            ("project/src/app.py", ""),
+            (
+                "project/.venv/pyvenv.cfg",
+                "home = /missing\nversion = 3.13\n",
+            ),
+            (conftest, conftest_source),
+            (test, test_source),
+        ])?
+        .with_file(site_packages.join("_pytest/__init__.pyi"), "")?
+        .with_file(
+            site_packages.join("_pytest/fixtures.pyi"),
+            "def fixture(function): ...",
+        )?
+        .with_file(
+            site_packages.join("pytest/__init__.pyi"),
+            "from _pytest.fixtures import fixture as fixture",
+        )?
+        .build()
+        .wait_until_workspaces_are_initialized();
+
+    server.open_text_document(test, test_source, 1);
+    let definition = server.goto_definition_request(test, Position::new(0, 14));
+
+    server.open_text_document(conftest, conftest_source, 1);
+    let conftest_uri = server.file_uri(conftest);
+    let references = server.send_request_await::<ReferencesRequest>(ReferenceParams {
+        text_document_position_params: TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(conftest_uri.clone()),
+            Position::new(3, 5),
+        ),
+        context: ReferenceContext {
+            include_declaration: false,
+        },
+        work_done_progress_params: WorkDoneProgressParams::default(),
+        partial_result_params: PartialResultParams::default(),
+    });
+
+    assert_eq!(
+        (definition, references),
+        (
+            Some(DefinitionResponse::Definition(
+                vec![Location::new(
+                    conftest_uri,
+                    Range::new(Position::new(3, 4), Position::new(3, 12)),
+                )]
+                .into(),
+            )),
+            Some(vec![Location::new(
+                server.file_uri(test),
+                Range::new(Position::new(0, 13), Position::new(0, 21)),
+            )]),
+        ),
+    );
 
     Ok(())
 }

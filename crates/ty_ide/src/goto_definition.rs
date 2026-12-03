@@ -22,7 +22,7 @@ pub fn goto_definition(
     let goto_target = find_goto_target(&model, &module, offset)?;
     let definition_targets = goto_target
         .definitions(&model, ImportAliasResolution::ResolveAliases)?
-        .goto_definition(&model, &goto_target)?
+        .goto_definition(&model, &goto_target, db.project().root(db))?
         .into_navigation_targets(model.db());
 
     Some(RangedValue {

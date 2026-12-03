@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use crate::NavigationTarget;
 use crate::stub_mapping::StubMapper;
 use ruff_db::parsed::ParsedModuleRef;
+use ruff_db::system::SystemPath;
 use ruff_python_ast::find_node::{CoveringNode, covering_node};
 use ruff_python_ast::token::{Token, TokenAt, TokenKind, Tokens};
 use ruff_python_ast::{self as ast, AnyNodeRef, ExprRef};
@@ -344,12 +345,16 @@ impl<'db> Definitions<'db> {
         self,
         model: &SemanticModel<'db>,
         goto_target: &GotoTarget<'_>,
+        conftest_cutoff: &SystemPath,
     ) -> Option<Definitions<'db>> {
         let mut definitions = self;
 
         if let GotoTarget::Parameter(parameter) = goto_target {
-            let fixture_bindings =
-                fixture_bindings_for_parameter(model.db(), parameter.definition(model));
+            let fixture_bindings = fixture_bindings_for_parameter(
+                model.db(),
+                parameter.definition(model),
+                conftest_cutoff.to_path_buf(),
+            );
 
             if !fixture_bindings.is_empty() {
                 definitions = Self::new(
