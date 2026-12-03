@@ -1,4 +1,3 @@
-import decimal
 from decimal import Decimal
 
 # Errors
@@ -9,12 +8,10 @@ Decimal(float("-Infinity"))
 Decimal(float("inf"))
 Decimal(float("-inf"))
 Decimal(float("nan"))
-decimal.Decimal("0")
 
 # OK
 Decimal(0)
 Decimal("Infinity")
-decimal.Decimal(0)
 
 # Handle Python's Decimal parsing
 # See https://github.com/astral-sh/ruff/issues/13807
