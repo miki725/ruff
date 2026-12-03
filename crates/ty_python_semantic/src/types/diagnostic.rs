@@ -3478,6 +3478,11 @@ pub(super) fn typing_module_for_fix(
 }
 
 pub(super) fn import_literal_for_fix(context: &InferContext, at: TextSize) -> Option<ImportAction> {
+    // Only the message and annotations are used when explaining an invalid alias.
+    // Computing an import edit can otherwise reparse the defining module for its tokens.
+    if context.is_type_expression_explanation() {
+        return None;
+    }
     let module = typing_module_for_fix(context, "Literal", PythonVersion::PY38)?;
     context.importer().import_for_diagnostic(
         ImportRequest::import_from(module.as_str(), "Literal"),
