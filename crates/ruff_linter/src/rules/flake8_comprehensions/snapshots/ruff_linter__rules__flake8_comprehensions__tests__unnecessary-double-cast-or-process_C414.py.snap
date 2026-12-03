@@ -335,8 +335,8 @@ C414 [*] Unnecessary `list()` call within `tuple()`
 23 | |     )
 24 | | )
    | |_^
-25 |   set(set())
-26 |   set(list())
+25 |
+26 |   # Nested sorts with differing keyword arguments. Not flagged.
    |
 help: Remove the inner `list()` call
    |
@@ -350,121 +350,46 @@ help: Remove the inner `list()` call
    |
 note: This is an unsafe fix and may change runtime behavior
 
-C414 [*] Unnecessary `set()` call within `set()`
-  --> C414.py:25:1
-   |
-23 |     )
-24 | )
-25 | set(set())
-   | ^^^^^^^^^^
-26 | set(list())
-27 | set(tuple())
-   |
-help: Remove the inner `set()` call
-   |
-24 | )
-   - set(set())
-25 + set()
-26 | set(list())
-   |
-note: This is an unsafe fix and may change runtime behavior
-
-C414 [*] Unnecessary `list()` call within `set()`
-  --> C414.py:26:1
-   |
-24 | )
-25 | set(set())
-26 | set(list())
-   | ^^^^^^^^^^^
-27 | set(tuple())
-28 | sorted(reversed())
-   |
-help: Remove the inner `list()` call
-   |
-25 | set(set())
-   - set(list())
-26 + set()
-27 | set(tuple())
-   |
-note: This is an unsafe fix and may change runtime behavior
-
-C414 [*] Unnecessary `tuple()` call within `set()`
-  --> C414.py:27:1
-   |
-25 | set(set())
-26 | set(list())
-27 | set(tuple())
-   | ^^^^^^^^^^^^
-28 | sorted(reversed())
-   |
-help: Remove the inner `tuple()` call
-   |
-26 | set(list())
-   - set(tuple())
-27 + set()
-28 | sorted(reversed())
-   |
-note: This is an unsafe fix and may change runtime behavior
-
-C414 [*] Unnecessary `reversed()` call within `sorted()`
-  --> C414.py:28:1
-   |
-26 | set(list())
-27 | set(tuple())
-28 | sorted(reversed())
-   | ^^^^^^^^^^^^^^^^^^
-29 |
-30 | # Nested sorts with differing keyword arguments. Not flagged.
-   |
-help: Remove the inner `reversed()` call
-   |
-27 | set(tuple())
-   - sorted(reversed())
-28 + sorted()
-29 |
-   |
-note: This is an unsafe fix and may change runtime behavior
-
 C414 [*] Unnecessary `list()` call within `sorted()`
-  --> C414.py:37:27
+  --> C414.py:33:27
    |
-36 |   # Preserve trailing comments.
-37 |   xxxxxxxxxxx_xxxxx_xxxxx = sorted(
+32 |   # Preserve trailing comments.
+33 |   xxxxxxxxxxx_xxxxx_xxxxx = sorted(
    |  ___________________________^
-38 | |     list(x_xxxx_xxxxxxxxxxx_xxxxx.xxxx()),
-39 | |     # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx, xxx xxxxxx3 xxxxxxxxx xx
-40 | |     # xx xxxx xxxxxxx xxxx xxx xxxxxxxx Nxxx
-41 | |     key=lambda xxxxx: xxxxx or "",
-42 | | )
+34 | |     list(x_xxxx_xxxxxxxxxxx_xxxxx.xxxx()),
+35 | |     # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx, xxx xxxxxx3 xxxxxxxxx xx
+36 | |     # xx xxxx xxxxxxx xxxx xxx xxxxxxxx Nxxx
+37 | |     key=lambda xxxxx: xxxxx or "",
+38 | | )
    | |_^
-43 |
-44 |   xxxxxxxxxxx_xxxxx_xxxxx = sorted(
+39 |
+40 |   xxxxxxxxxxx_xxxxx_xxxxx = sorted(
    |
 help: Remove the inner `list()` call
    |
-37 | xxxxxxxxxxx_xxxxx_xxxxx = sorted(
+33 | xxxxxxxxxxx_xxxxx_xxxxx = sorted(
    -     list(x_xxxx_xxxxxxxxxxx_xxxxx.xxxx()),
-38 +     x_xxxx_xxxxxxxxxxx_xxxxx.xxxx(),
-39 |     # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx, xxx xxxxxx3 xxxxxxxxx xx
+34 +     x_xxxx_xxxxxxxxxxx_xxxxx.xxxx(),
+35 |     # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx, xxx xxxxxx3 xxxxxxxxx xx
    |
 note: This is an unsafe fix and may change runtime behavior
 
 C414 [*] Unnecessary `list()` call within `sorted()`
-  --> C414.py:44:27
+  --> C414.py:40:27
    |
-42 |   )
-43 |
-44 |   xxxxxxxxxxx_xxxxx_xxxxx = sorted(
+38 |   )
+39 |
+40 |   xxxxxxxxxxx_xxxxx_xxxxx = sorted(
    |  ___________________________^
-45 | |     list(x_xxxx_xxxxxxxxxxx_xxxxx.xxxx()),  # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx
-46 | |     key=lambda xxxxx: xxxxx or "",
-47 | | )
+41 | |     list(x_xxxx_xxxxxxxxxxx_xxxxx.xxxx()),  # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx
+42 | |     key=lambda xxxxx: xxxxx or "",
+43 | | )
    | |_^
 help: Remove the inner `list()` call
    |
-44 | xxxxxxxxxxx_xxxxx_xxxxx = sorted(
+40 | xxxxxxxxxxx_xxxxx_xxxxx = sorted(
    -     list(x_xxxx_xxxxxxxxxxx_xxxxx.xxxx()),  # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx
-45 +     x_xxxx_xxxxxxxxxxx_xxxxx.xxxx(),  # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx
-46 |     key=lambda xxxxx: xxxxx or "",
+41 +     x_xxxx_xxxxxxxxxxx_xxxxx.xxxx(),  # xxxxxxxxxxx xxxxx xxxx xxx xx Nxxx
+42 |     key=lambda xxxxx: xxxxx or "",
    |
 note: This is an unsafe fix and may change runtime behavior
